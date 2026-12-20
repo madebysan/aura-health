@@ -40,7 +40,8 @@ enum ImportExportService {
     static func importData(
         _ data: Data,
         into context: ModelContext,
-        mode: ImportMode = .merge
+        mode: ImportMode = .merge,
+        commit: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> ImportResult {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -51,32 +52,51 @@ enum ImportExportService {
         }
 
         if mode == .replace {
-            try DataLifecycleService.clearDatabase(from: context)
+            guard imported.hasRecords else { throw BackupError.emptyReplacement }
         }
 
+        // Keep pending edits outside the rollback boundary. No suspension or
+        // intermediate saves between the first deletion and the final commit.
+        if context.hasChanges { try context.save() }
+        let wasAutosaving = context.autosaveEnabled
+        context.autosaveEnabled = false
+        defer { context.autosaveEnabled = wasAutosaving }
+        do {
+            if mode == .replace { try DataLifecycleService.stageDeletion(in: context) }
+            let result = try insert(imported, into: context, replacing: mode == .replace)
+            try commit(context)
+            return result
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    @MainActor
+    private static func insert(_ imported: ExportData, into context: ModelContext, replacing: Bool) throws -> ImportResult {
         var result = ImportResult()
-        let existingMeasurementIDs = try ids(in: context, for: AuraHealth.Measurement.self)
-        let existingMedicationIDs = try ids(in: context, for: Medication.self)
-        let existingMedicationLogIDs = try ids(in: context, for: MedicationLog.self)
-        let existingBiomarkerIDs = try ids(in: context, for: Biomarker.self)
-        let existingHabitIDs = try ids(in: context, for: Habit.self)
-        let existingHabitLogIDs = try ids(in: context, for: HabitLog.self)
-        let existingConditionIDs = try ids(in: context, for: Condition.self)
-        let existingDietPlanIDs = try ids(in: context, for: DietPlan.self)
-        let existingMetricRangeIDs = try ids(in: context, for: MetricRange.self)
-        let existingConversationIDs = try ids(in: context, for: Conversation.self)
-        let existingVaultDocumentIDs = try ids(in: context, for: VaultDocument.self)
-        let existingHealthMemoryIDs = try ids(in: context, for: HealthMemory.self)
-        let existingLabSessionIDs = try ids(in: context, for: LabSession.self)
-        let existingSmartHabitIDs = try ids(in: context, for: SmartHabit.self)
-        let existingProtocolMetaIDs = try ids(in: context, for: ProtocolMeta.self)
+        let existingMeasurementIDs = replacing ? Set<UUID>() : try ids(in: context, for: AuraHealth.Measurement.self)
+        let existingMedicationIDs = replacing ? Set<UUID>() : try ids(in: context, for: Medication.self)
+        let existingMedicationLogIDs = replacing ? Set<UUID>() : try ids(in: context, for: MedicationLog.self)
+        let existingBiomarkerIDs = replacing ? Set<UUID>() : try ids(in: context, for: Biomarker.self)
+        let existingHabitIDs = replacing ? Set<UUID>() : try ids(in: context, for: Habit.self)
+        let existingHabitLogIDs = replacing ? Set<UUID>() : try ids(in: context, for: HabitLog.self)
+        let existingConditionIDs = replacing ? Set<UUID>() : try ids(in: context, for: Condition.self)
+        let existingDietPlanIDs = replacing ? Set<UUID>() : try ids(in: context, for: DietPlan.self)
+        let existingMetricRangeIDs = replacing ? Set<UUID>() : try ids(in: context, for: MetricRange.self)
+        let existingConversationIDs = replacing ? Set<UUID>() : try ids(in: context, for: Conversation.self)
+        let existingVaultDocumentIDs = replacing ? Set<UUID>() : try ids(in: context, for: VaultDocument.self)
+        let existingHealthMemoryIDs = replacing ? Set<UUID>() : try ids(in: context, for: HealthMemory.self)
+        let existingLabSessionIDs = replacing ? Set<UUID>() : try ids(in: context, for: LabSession.self)
+        let existingSmartHabitIDs = replacing ? Set<UUID>() : try ids(in: context, for: SmartHabit.self)
+        let existingProtocolMetaIDs = replacing ? Set<UUID>() : try ids(in: context, for: ProtocolMeta.self)
 
         for item in imported.measurements where !existingMeasurementIDs.contains(item.id) {
             context.insert(item.toModel())
             result.measurements += 1
         }
 
-        var medicationMap = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Medication>()).map { ($0.id, $0) })
+        var medicationMap: [UUID: Medication] = replacing ? [:] : Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Medication>()).map { ($0.id, $0) })
         for item in imported.medications where !existingMedicationIDs.contains(item.id) {
             let model = item.toModel()
             context.insert(model)
@@ -94,7 +114,7 @@ enum ImportExportService {
             result.biomarkers += 1
         }
 
-        var habitMap = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Habit>()).map { ($0.id, $0) })
+        var habitMap: [UUID: Habit] = replacing ? [:] : Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<Habit>()).map { ($0.id, $0) })
         for item in imported.habits where !existingHabitIDs.contains(item.id) {
             let model = item.toModel()
             context.insert(model)
@@ -148,7 +168,6 @@ enum ImportExportService {
             result.protocolMetadata += 1
         }
 
-        try context.save()
         return result
     }
 
@@ -162,10 +181,13 @@ enum ImportExportService {
 }
 
 enum BackupError: LocalizedError {
+    case emptyReplacement
     case unsupportedVersion(Int)
 
     var errorDescription: String? {
         switch self {
+        case .emptyReplacement:
+            "This backup has no records. Your existing data was kept."
         case .unsupportedVersion(let version):
             "This backup was created by a newer version of Aura (format \(version))."
         }
@@ -218,6 +240,13 @@ struct ExportData: Codable {
     var labSessions: [LabSessionExport] = []
     var smartHabits: [SmartHabitExport] = []
     var protocolMetadata: [ProtocolMetaExport] = []
+
+    var hasRecords: Bool {
+        !measurements.isEmpty || !medications.isEmpty || !biomarkers.isEmpty ||
+        !habits.isEmpty || !conditions.isEmpty || !dietPlans.isEmpty || !metricRanges.isEmpty ||
+        !conversations.isEmpty || !vaultDocuments.isEmpty || !healthMemories.isEmpty ||
+        !labSessions.isEmpty || !smartHabits.isEmpty || !protocolMetadata.isEmpty
+    }
 
     private enum CodingKeys: String, CodingKey {
         case version, exportDate, measurements, medications, medicationLogs, biomarkers

@@ -137,6 +137,74 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertNil(restored.first?.linkSummary)
     }
 
+    func testFailedReplacementKeepsPreviouslySavedRecords() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let original = Conversation(title: "Original")
+        context.insert(original)
+        try context.save()
+        let source = try makeContainer()
+        source.mainContext.insert(Conversation(title: "Replacement"))
+        let backup = try ImportExportService.exportAllData(from: source.mainContext)
+        enum Simulated: Error { case diskFull }
+        XCTAssertThrowsError(try ImportExportService.importData(backup, into: context, mode: .replace) { _ in
+            throw Simulated.diskFull
+        })
+        let reader = ModelContext(container)
+        XCTAssertEqual(try reader.fetch(FetchDescriptor<Conversation>()).map(\.title), ["Original"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Conversation>()).map(\.title), ["Original"])
+        try ImportExportService.importData(backup, into: context, mode: .replace)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Conversation>()).map(\.title), ["Replacement"])
+    }
+
+    func testCredentialFailureAllowsCleanupRetryAndRevokesConsent() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "hasCompletedOnboarding")
+        defaults.set(true, forKey: "ai-consent-anthropic")
+        var attempts = 0
+        XCTAssertThrowsError(try DataLifecycleService.finishCleanup(
+            defaults: defaults, removePassword: { true },
+            removeKey: { _ in attempts += 1; return attempts != 1 }, purgeExports: {}
+        )) { error in
+            XCTAssertTrue((error as? IncompleteRemoval)?.credentials == true)
+        }
+        XCTAssertEqual(attempts, 3)
+        XCTAssertTrue(defaults.bool(forKey: "hasCompletedOnboarding"))
+        XCTAssertFalse(defaults.bool(forKey: "ai-consent-anthropic"))
+        try DataLifecycleService.finishCleanup(
+            defaults: defaults, removePassword: { true }, removeKey: { _ in true }, purgeExports: {}
+        )
+        XCTAssertFalse(defaults.bool(forKey: "hasCompletedOnboarding"))
+    }
+
+    func testShareCleanupLeavesOtherExportsAndSavedCopiesAlone() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = Data("sample".utf8)
+        let first = try TemporaryBackup(data: data, in: root)
+        let second = try TemporaryBackup(data: data, in: root)
+        let copy = root.appendingPathComponent("user-copy.json")
+        try data.write(to: copy)
+        first.discard()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.fileURL.path))
+        XCTAssertEqual(try Data(contentsOf: second.fileURL), data)
+        try TemporaryBackup.purge(in: root)
+        try TemporaryBackup.purge(in: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.fileURL.path))
+        XCTAssertEqual(try Data(contentsOf: copy), data)
+    }
+
+    func testEmptyReplacementCannotEraseData() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        context.insert(Conversation(title: "Original"))
+        try context.save()
+        XCTAssertThrowsError(try ImportExportService.importData(Data("{}".utf8), into: context, mode: .replace))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 1)
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema([
             Measurement.self,

@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var showingSampleConfirmation = false
 
     // Import/Export
+    @State private var retryRemoval = false
     @State private var showingImporter = false
     @State private var pendingImportData: Data?
     @State private var showingImportOptions = false
@@ -193,10 +194,13 @@ struct SettingsView: View {
                 pendingImportData = nil
             }
         } message: {
-            Text("Merge adds records that are not already present. Replace first clears the current local database. Create a backup before replacing data.")
+            Text("Merge adds records that are not already present. Replace switches to the backup only after the restore succeeds. Create a backup before replacing data.")
         }
         .alert("Aura Data", isPresented: $showingImportResult) {
-            Button("OK") {}
+            if retryRemoval {
+                Button("Retry Cleanup") { Task { @MainActor in clearAllData(retryOnly: true) } }
+            }
+            Button("OK") { retryRemoval = false }
         } message: {
             Text(importExportMessage)
         }
@@ -435,22 +439,32 @@ struct SettingsView: View {
 
     // MARK: - Export
 
+    private enum ShareError: LocalizedError {
+        case unavailable
+        var errorDescription: String? { "The share sheet could not open. Please try again." }
+    }
+
     private func exportData() {
         do {
             let data = try ImportExportService.exportAllData(from: modelContext)
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            let fileName = "aura-health-\(formatter.string(from: Date())).json"
-
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
-            try data.write(to: tempURL)
-            let activityVC = UIActivityViewController(activityItems: [tempURL], applicationActivities: nil)
-            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-               let rootVC = windowScene.windows.first?.rootViewController {
-                var topVC = rootVC
-                while let presented = topVC.presentedViewController { topVC = presented }
-                activityVC.popoverPresentationController?.sourceView = topVC.view
-                topVC.present(activityVC, animated: true)
+            guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }),
+                var presenter = scene.keyWindow?.rootViewController else {
+                throw ShareError.unavailable
+            }
+            while let next = presenter.presentedViewController { presenter = next }
+            guard !presenter.isBeingDismissed, presenter.view.window != nil else {
+                throw ShareError.unavailable
+            }
+            let backup = try TemporaryBackup(data: data)
+            let sheet = UIActivityViewController(activityItems: [backup.fileURL], applicationActivities: nil)
+            sheet.completionWithItemsHandler = { _, _, _, _ in backup.discard() }
+            sheet.popoverPresentationController?.sourceView = presenter.view
+            presenter.present(sheet, animated: true)
+            guard sheet.presentingViewController != nil else {
+                backup.discard()
+                throw ShareError.unavailable
             }
         } catch {
             importExportMessage = "Export failed: \(error.localizedDescription)"
@@ -492,11 +506,19 @@ struct SettingsView: View {
         showingImportResult = true
     }
 
-    private func clearAllData() {
+    private func clearAllData(retryOnly: Bool = false) {
+        retryRemoval = false
         do {
-            try DataLifecycleService.clearAllUserData(from: modelContext)
+            if retryOnly {
+                try DataLifecycleService.finishCleanup()
+            } else {
+                try DataLifecycleService.clearAllUserData(from: modelContext)
+            }
             sampleDataLoaded = false
             importExportMessage = "All local Aura data and credentials were deleted."
+        } catch let error as IncompleteRemoval {
+            retryRemoval = true
+            importExportMessage = error.localizedDescription
         } catch {
             importExportMessage = "Aura could not delete all data: \(error.localizedDescription)"
         }

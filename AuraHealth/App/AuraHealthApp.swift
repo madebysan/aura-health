@@ -6,6 +6,11 @@ struct AuraHealthApp: App {
     @State private var healthKitService = HealthKitService()
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
 
+    init() {
+        // Recover from termination while a share sheet was open.
+        try? TemporaryBackup.purge()
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {

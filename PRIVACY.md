@@ -27,9 +27,9 @@ API keys are stored in the iOS Keychain. Removing a provider key also revokes Au
 
 ## Backups and deletion
 
-Aura creates a backup only when you explicitly export one. The resulting file may contain sensitive health information and is handled by the destination you choose in the iOS share sheet.
+Aura creates a backup only when you explicitly export one. The resulting file may contain sensitive health information and is handled by the destination you choose in the iOS share sheet. Aura uses a temporary, protected file for each export and removes its copy when sharing finishes or you cancel. It checks for interrupted exports on launch. Copies you save elsewhere remain under your control.
 
-Clear All Data removes Aura's local health records, documents, conversations, API keys, and preferences. It does not change or delete records stored in Apple Health.
+Clear All Data removes Aura's local health records, documents, conversations, API keys, and preferences. If credentials or temporary backups could not be removed, use Retry Cleanup. This retries those steps without clearing the database again. Clearing Aura does not change or delete records stored in Apple Health.
 
 ## Medical disclaimer
 

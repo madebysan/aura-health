@@ -161,21 +161,29 @@ enum LocalLabParser {
             let numbers = extractNumbers(from: line)
 
             // Find the result value — typically the first standalone number that isn't part of a range
-            for number in numbers {
+            for (number, end) in numbers {
                 // Skip very large numbers (likely not biomarker values)
                 if number > 100000 { continue }
                 // Skip numbers that look like dates
                 if number > 1900 && number < 2100 && number == number.rounded() { continue }
 
+                // The rest of the line can hold another test, with its own range and unit
+                var lines = lines
+                lines[index + offset] = upToNextMarker(in: line, after: end, marker: marker)
+
                 // Try to find reference range on the same line or nearby
                 let refRange = extractRefRange(from: lines, near: index, marker: marker)
+
+                // Aura's own range only fits a result in the same unit
+                let unit = printedUnit(in: lines[index + offset], after: end, above: lines[index..<(index + offset)], nextLine: lines.dropFirst(index + offset + 1).first)
+                let sameUnit = unit.map { BiomarkerReference.isSameUnit($0, marker.unit) } ?? true
 
                 return ExtractedBiomarker(
                     marker: marker.standardName,
                     value: number,
-                    unit: marker.unit,
-                    refMin: refRange?.min ?? marker.defaultRefMin,
-                    refMax: refRange?.max ?? marker.defaultRefMax,
+                    unit: sameUnit ? marker.unit : (unit ?? marker.unit),
+                    refMin: refRange?.min ?? (sameUnit ? marker.defaultRefMin : nil),
+                    refMax: refRange?.max ?? (sameUnit ? marker.defaultRefMax : nil),
                     lab: lab,
                     testDate: testDate
                 )
@@ -184,7 +192,54 @@ enum LocalLabParser {
         return nil
     }
 
-    private static func extractNumbers(from line: String) -> [Double] {
+    /// The line, cut where another test's name begins after the value.
+    private static func upToNextMarker(in line: String, after end: Int, marker: MarkerPattern) -> String {
+        let names = knownMarkers().filter { $0.standardName != marker.standardName }.flatMap(\.names)
+            .map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
+        let nsLine = line as NSString
+        let next = nsLine.range(
+            of: "(?<![a-z0-9])(\(names))(?![a-z0-9])",
+            options: [.regularExpression, .caseInsensitive],
+            range: NSRange(location: end, length: nsLine.length - end)
+        )
+        return next.location == NSNotFound ? line : nsLine.substring(to: next.location)
+    }
+
+    /// The unit the report prints with a value: after it, elsewhere on its line, on
+    /// the lines from the marker's name down to it, or first on the next line.
+    private static func printedUnit(in line: String, after end: Int, above: ArraySlice<String>, nextLine: String?) -> String? {
+        func words(in text: String) -> [String] {
+            text.replacingOccurrences(of: #"10\((\d+)\)"#, with: "10^$1", options: .regularExpression)
+                .replacingOccurrences(of: #"\s+/"#, with: "/", options: .regularExpression)
+                .components(separatedBy: CharacterSet(charactersIn: " \t,;:|()[]"))
+                // A range or limit can be stuck to the unit: "65-99mg/dL"
+                .map { $0.replacingOccurrences(of: #"^([<>≤≥=]*\d[\d.]*[-–]\d+(\.\d+)?|[<>≤≥=]+\d+(\.\d+)?)"#, with: "", options: .regularExpression) }
+        }
+        func unit(in text: String) -> String? { words(in: text).first(where: isUnit) }
+        // Any other word before the unit means the line is about something else
+        let labels: Set = ["h", "l", "n", "high", "low", "normal", "optimal", "expected", "ref", "ref.", "reference", "range", "interval", "result", "unit", "units"]
+        func isOtherWord(_ word: String) -> Bool {
+            word.contains(where: \.isLetter) && !labels.contains(word.lowercased()) && !isUnit(word)
+        }
+        let nextLineUnit = nextLine.flatMap { text -> String? in
+            let words = words(in: text)
+            guard let index = words.firstIndex(where: { isUnit($0) || isOtherWord($0) }), isUnit(words[index]) else { return nil }
+            // "% Saturation" is a test's name
+            if words[index] == "%", words[index...].contains(where: isOtherWord) { return nil }
+            return words[index]
+        }
+        return unit(in: (line as NSString).substring(from: end)) ?? unit(in: line)
+            ?? above.reversed().lazy.compactMap { unit(in: $0) }.first ?? nextLineUnit
+    }
+
+    /// Any amount per volume, known to Aura or not, or one of the few units without a slash.
+    private static func isUnit(_ text: String) -> Bool {
+        let pattern = #"^(%|pg|fl|fmol|([^/]*[a-z][^/]*)?/(l|dl|ml|ul|mol|min|s)(/.*)?)$"#
+        return BiomarkerReference.normalizedUnit(text).range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// Each number with the position where it ends.
+    private static func extractNumbers(from line: String) -> [(value: Double, end: Int)] {
         // Match standalone numbers (including decimals), excluding those inside ranges like "3.4-10.8"
         let pattern = #"(?<![0-9.-])(\d+\.?\d*)(?![0-9]*[-–])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
@@ -192,8 +247,8 @@ enum LocalLabParser {
         let matches = regex.matches(in: line, range: NSRange(location: 0, length: nsLine.length))
 
         return matches.compactMap { match in
-            let str = nsLine.substring(with: match.range(at: 1))
-            return Double(str)
+            let range = match.range(at: 1)
+            return Double(nsLine.substring(with: range)).map { ($0, NSMaxRange(range)) }
         }
     }
 

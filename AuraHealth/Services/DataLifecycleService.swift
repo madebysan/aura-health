@@ -67,6 +67,8 @@ enum DataLifecycleService {
             "dismissedInsights",
             "healthkit-authorized",
             "healthkit-last-sync",
+            HealthKitService.repairedMetricsKey,
+            RestoredReadings.key,
             "clinical-records-authorized",
             "clinical-records-last-sync",
             "fhir-connected-providers",

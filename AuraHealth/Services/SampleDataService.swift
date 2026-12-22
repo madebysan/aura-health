@@ -66,6 +66,11 @@ struct SampleDataService {
     private static func loadMeasurements(into context: ModelContext) {
         let cal = Calendar.current
 
+        func insert(_ measurement: Measurement) {
+            measurement.id = RecordTag.sample.newID()
+            context.insert(measurement)
+        }
+
         for dayOffset in 0..<90 {
             guard let date = cal.date(byAdding: .day, value: -dayOffset, to: Date()) else { continue }
             let morning = cal.date(bySettingHour: 7, minute: Int.random(in: 0...59), second: 0, of: date)!
@@ -74,38 +79,119 @@ struct SampleDataService {
             // Weight — daily, slight downward trend with noise
             if dayOffset % 2 == 0 {
                 let base = 82.0 - Double(dayOffset) * 0.02
-                context.insert(Measurement(timestamp: morning, metricType: .weight, value: base + Double.random(in: -0.5...0.5), source: .manual))
+                insert(Measurement(timestamp: morning, metricType: .weight, value: base + Double.random(in: -0.5...0.5), source: .manual))
             }
 
             // Blood Pressure — daily
             let sysBasis = 118.0 + Double.random(in: -8...8)
             let diaBasis = 76.0 + Double.random(in: -5...5)
-            context.insert(Measurement(timestamp: morning, metricType: .bloodPressure, value: sysBasis, value2: diaBasis, source: .manual))
+            insert(Measurement(timestamp: morning, metricType: .bloodPressure, value: sysBasis, value2: diaBasis, source: .manual))
 
             // Heart Rate — twice daily
-            context.insert(Measurement(timestamp: morning, metricType: .heartRate, value: Double(Int.random(in: 55...72)), source: .appleHealth))
-            context.insert(Measurement(timestamp: evening, metricType: .heartRate, value: Double(Int.random(in: 62...85)), source: .appleHealth))
+            insert(Measurement(timestamp: morning, metricType: .heartRate, value: Double(Int.random(in: 55...72)), source: .appleHealth))
+            insert(Measurement(timestamp: evening, metricType: .heartRate, value: Double(Int.random(in: 62...85)), source: .appleHealth))
 
             // Sleep Duration — daily
-            context.insert(Measurement(timestamp: morning, metricType: .sleepDuration, value: Double.random(in: 5.5...9.0), source: .appleHealth))
+            insert(Measurement(timestamp: morning, metricType: .sleepDuration, value: Double.random(in: 5.5...9.0), source: .appleHealth))
 
             // Steps — daily
-            context.insert(Measurement(timestamp: evening, metricType: .steps, value: Double(Int.random(in: 4000...14000)), source: .appleHealth))
+            insert(Measurement(timestamp: evening, metricType: .steps, value: Double(Int.random(in: 4000...14000)), source: .appleHealth))
 
             // HRV — daily
-            context.insert(Measurement(timestamp: morning, metricType: .hrv, value: Double(Int.random(in: 25...85)), source: .appleHealth))
+            insert(Measurement(timestamp: morning, metricType: .hrv, value: Double(Int.random(in: 25...85)), source: .appleHealth))
 
             // No Sleep Score, Recovery or Strain: nothing in the release build provides them.
 
             // SpO2 — daily
-            context.insert(Measurement(timestamp: morning, metricType: .spo2, value: Double(Int.random(in: 95...99)), source: .appleHealth))
+            insert(Measurement(timestamp: morning, metricType: .spo2, value: Double(Int.random(in: 95...99)), source: .appleHealth))
 
             // Skin Temp — daily
-            context.insert(Measurement(timestamp: morning, metricType: .skinTemp, value: Double.random(in: 36.2...37.1), source: .appleHealth))
+            insert(Measurement(timestamp: morning, metricType: .skinTemp, value: Double.random(in: 36.2...37.1), source: .appleHealth))
 
             // Calories — daily
-            context.insert(Measurement(timestamp: evening, metricType: .calories, value: Double(Int.random(in: 1800...2800)), source: .appleHealth))
+            insert(Measurement(timestamp: evening, metricType: .calories, value: Double(Int.random(in: 1800...2800)), source: .appleHealth))
         }
+    }
+
+    // MARK: - Removing sample vitals
+
+    /// Clears sample vitals once real Apple Health readings arrive.
+    static func removeSampleVitals(from context: ModelContext) throws {
+        let rows = try context.fetch(FetchDescriptor<Measurement>())
+        let tagged = rows.filter { RecordTag.sample.marks($0.id) }
+        (tagged + untaggedSampleVitals(in: rows)).forEach(context.delete)
+    }
+
+    /// Sample vitals added before they were tagged. Every sample day has a
+    /// generated blood pressure and the overnight readings at one exact minute,
+    /// then evening readings about 14 hours later. Nothing else writes that
+    /// pattern, and rows that don't fit it are left alone. With many such days
+    /// proven, a sample morning and evening count without the blood pressure,
+    /// which the person may have deleted.
+    static func untaggedSampleVitals(in rows: [Measurement]) -> [Measurement] {
+        let candidates = rows.filter {
+            $0.notes.isEmpty && !RecordTag.sample.marks($0.id) && !RecordTag.healthImport.marks($0.id)
+                && $0.timestamp.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60) == 0
+        }
+        let byMinute = Dictionary(grouping: candidates, by: \.timestamp)
+        let overnight = byMinute.mapValues { $0.filter(fitsSampleMorning) }.filter { _, rows in
+            Set(rows.filter { $0.source != .manual }.map(\.metricType)).count >= 3
+        }
+        let late = byMinute.mapValues { $0.filter(fitsSampleEvening) }.filter { _, rows in
+            rows.contains { $0.metricType == .calories } && Set(rows.map(\.metricType)).count >= 2
+        }
+        func isSameDay(_ morning: Date, _ evening: Date) -> Bool {
+            (13 * 3600...15 * 3600).contains(evening.timeIntervalSince(morning))
+        }
+        // The evening is required: a blood pressure logged for a date is stored at
+        // midnight, right beside the real readings an earlier version imported.
+        let paired = overnight.filter { morning, _ in late.keys.contains { isSameDay(morning, $0) } }
+        let complete = paired.filter { _, rows in rows.contains { $0.metricType == .bloodPressure } }
+        let mornings = complete.count < 10 ? complete : paired.filter { morning, _ in
+            complete[morning] != nil || Calendar.current.component(.hour, from: morning) == 7
+        }
+        let evenings = late.filter { time, _ in mornings.keys.contains { isSameDay($0, time) } }
+        return mornings.values.flatMap { $0 } + evenings.values.flatMap { $0 }
+    }
+
+    private static func fitsSampleMorning(_ row: Measurement) -> Bool {
+        if row.source == .manual {
+            // Generated values have long fractions. One with two decimals or fewer was typed.
+            let hundredths = row.value * 100
+            guard abs(hundredths - hundredths.rounded()) > 1e-6 else { return false }
+            return switch row.metricType {
+            case .weight: (79.5...82.5).contains(row.value)
+            case .bloodPressure: (110...126).contains(row.value) && (71...81).contains(row.value2 ?? 0)
+            default: false
+            }
+        }
+        // Before October 2026 the overnight samples were labelled WHOOP.
+        guard row.source == .appleHealth || row.source == .whoop else { return false }
+        return switch row.metricType {
+        case .heartRate: isWhole(row.value, in: 55...72)
+        case .sleepDuration: (5.5...9.0).contains(row.value)
+        case .hrv: isWhole(row.value, in: 25...85)
+        case .spo2: isWhole(row.value, in: 95...99)
+        case .skinTemp: (36.2...37.1).contains(row.value)
+        case .sleepScore: isWhole(row.value, in: 65...98)
+        case .recovery: isWhole(row.value, in: 30...99)
+        default: false
+        }
+    }
+
+    private static func fitsSampleEvening(_ row: Measurement) -> Bool {
+        guard row.source == .appleHealth || row.source == .whoop else { return false }
+        return switch row.metricType {
+        case .heartRate: isWhole(row.value, in: 62...85)
+        case .steps: isWhole(row.value, in: 4000...14000)
+        case .calories: isWhole(row.value, in: 1800...2800)
+        case .strain: (4.0...18.0).contains(row.value)
+        default: false
+        }
+    }
+
+    private static func isWhole(_ value: Double, in range: ClosedRange<Double>) -> Bool {
+        value == value.rounded() && range.contains(value)
     }
 
     // MARK: - Medications

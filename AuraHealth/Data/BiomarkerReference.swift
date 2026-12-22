@@ -152,6 +152,57 @@ enum BiomarkerReference {
         return aliases[lower] ?? marker
     }
 
+    /// The range to store with a result. Aura's built-in range fills in only when
+    /// the lab gave no limits at all and the result is in the same unit.
+    static func range(
+        for marker: String,
+        unit: String,
+        labMin: Double?,
+        labMax: Double?
+    ) -> (min: Double?, max: Double?) {
+        guard labMin == nil, labMax == nil,
+              let info = info(for: marker), isSameUnit(unit, info.unit) else { return (labMin, labMax) }
+        return (info.refMin, info.refMax)
+    }
+
+    /// Compares units as labs write them: "10^3/uL", "K/µL" and "x10E3/uL" are the same.
+    /// - Parameter second: Aura's own unit, which tells what an ambiguous one means.
+    static func isSameUnit(_ first: String, _ second: String) -> Bool {
+        let unit = normalizedUnit(first)
+        let own = normalizedUnit(second)
+        // Giga or tera per litre for a blood cell count, grams per litre for anything else
+        if (unit == "g/l" && own == "k/ul") || (unit == "t/l" && own == "m/ul") { return true }
+        return !unit.isEmpty && unit == own
+    }
+
+    static func normalizedUnit(_ unit: String) -> String {
+        // Compatibility mapping turns "10³" into "103" and the micro sign into Greek mu
+        var text = unit.precomposedStringWithCompatibilityMapping.lowercased()
+            .replacingOccurrences(of: "\u{03BC}", with: "u") // Greek mu
+            .filter { !" ^*()\u{00D7}".contains($0) }
+            .replacingOccurrences(of: "mc", with: "u") // mcg, mcL, mcIU
+            .replacingOccurrences(of: "cumm", with: "ul")
+            .replacingOccurrences(of: "mm3", with: "ul")
+        // "mg/dL (calc)" says how the lab got the number, not another unit
+        if let note = text.range(of: "calc") { text.removeSubrange(note.lowerBound...) }
+        if text.hasPrefix("%") { return "%" }
+        if text.hasPrefix("ml/min") { return "ml/min" }
+        if text.hasPrefix("x1") { text.removeFirst() }
+        text = text.replacingOccurrences(of: "10e", with: "10")
+        return equivalentUnits[text] ?? text
+    }
+
+    /// Different spellings with the same number.
+    private static let equivalentUnits: [String: String] = [
+        "iu/l": "u/l", "units/l": "u/l", "unit/l": "u/l", "miu/ml": "u/l", "mu/ml": "u/l",
+        "uiu/ml": "miu/l", "mu/l": "miu/l", "uu/ml": "miu/l",
+        "ug/l": "ng/ml", "ng/l": "pg/ml", "ug/ml": "mg/l", "gm/dl": "g/dl",
+        "meq/l": "mmol/l",
+        "103/ul": "k/ul", "109/l": "k/ul", "thousand/ul": "k/ul", "thous/ul": "k/ul", "thou/ul": "k/ul",
+        "th/ul": "k/ul", "10x3/ul": "k/ul", "mil/ul": "m/ul", "10x6/ul": "m/ul",
+        "106/ul": "m/ul", "1012/l": "m/ul", "million/ul": "m/ul", "mill/ul": "m/ul",
+    ]
+
     private static let aliases: [String: String] = [
         "apob": "Apolipoprotein B",
         "apo b": "Apolipoprotein B",

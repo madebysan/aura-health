@@ -38,6 +38,11 @@
 - An empty Labs screen offers to import a lab report instead of sending you to Chat, and empty screens no longer suggest chat requests the on-device assistant can't do.
 - A vital's status now matches the number on screen: 6.96 hours, shown as "7.0", is no longer flagged below a 7–9 hour range.
 - Fixed links and assistant requests that should open a screen under More (such as Settings); they only switched to the More tab.
+- Apple Health readings now stay current through the day, and the last 30 days are corrected. Steps, calories and exercise recorded by both an iPhone and a Watch count once, so some totals go down.
+- Sleep counts toward the day you wake up, and time recorded by two sleep apps counts once.
+- Sample vitals disappear when the first real Apple Health readings arrive.
+- A lab result in a different unit from Aura's range shows "No range" instead of a wrong status.
+- Asking the assistant to delete one lab result no longer deletes others with a similar name.
 
 - Narrowed Aura to an iPhone-only iOS 17+ release.
 - Replaced CloudKit-backed storage with a non-destructive local SwiftData container.

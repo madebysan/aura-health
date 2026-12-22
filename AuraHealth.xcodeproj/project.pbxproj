@@ -15,6 +15,8 @@
 		AE0000000000000000000003 /* AIProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE0000000000000000000004 /* AIProviderTests.swift */; };
 		AC0000000000000000000001 /* AuraStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000002 /* AuraStorage.swift */; };
 		AC0000000000000000000003 /* StorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000004 /* StorageTests.swift */; };
+		AC0000000000000000000013 /* HealthImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000014 /* HealthImportTests.swift */; };
+		AC0000000000000000000015 /* LabResultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000016 /* LabResultTests.swift */; };
 		AC0000000000000000000005 /* BiomarkerStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000006 /* BiomarkerStatusTests.swift */; };
 		77F8A297DC077F83E8A01FD5 /* VitalsSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D93379579D0ECBDD057625 /* VitalsSummaryTests.swift */; };
 		AB0000000000000000000001 /* DataLifecycleService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000002 /* DataLifecycleService.swift */; };
@@ -38,6 +40,7 @@
 		4D66E99C253989E95DC01764 /* VaultDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A7926559A500A4987A90596 /* VaultDocument.swift */; };
 		4DD9C4E2733D8E9980BCD78E /* SparklineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C78DE0C1BDADBCF48533473 /* SparklineView.swift */; };
 		542E8DECFD3D283183F94F3E /* HealthKitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F531191FF59B6BAAE67EF9A /* HealthKitService.swift */; };
+		AC0000000000000000000011 /* HealthImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000012 /* HealthImport.swift */; };
 		5944BF2B1DDAB7694652B412 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 726482D69446E3054B2B4198 /* DesignSystem.swift */; };
 		AC0000000000000000000007 /* Notebook.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000008 /* Notebook.swift */; };
 		629C2637BFFD0CB88E50106A /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDBCE80196920ACB927B20AD /* Conversation.swift */; };
@@ -71,6 +74,8 @@
 		AE0000000000000000000004 /* AIProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIProviderTests.swift; sourceTree = "<group>"; };
 		AC0000000000000000000002 /* AuraStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuraStorage.swift; sourceTree = "<group>"; };
 		AC0000000000000000000004 /* StorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageTests.swift; sourceTree = "<group>"; };
+		AC0000000000000000000014 /* HealthImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthImportTests.swift; sourceTree = "<group>"; };
+		AC0000000000000000000016 /* LabResultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabResultTests.swift; sourceTree = "<group>"; };
 		AC0000000000000000000006 /* BiomarkerStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiomarkerStatusTests.swift; sourceTree = "<group>"; };
 		68D93379579D0ECBDD057625 /* VitalsSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VitalsSummaryTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000002 /* DataLifecycleService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataLifecycleService.swift; sourceTree = "<group>"; };
@@ -88,6 +93,7 @@
 		4A4E40CA33E5A7FF7D4E8A42 /* Biomarker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Biomarker.swift; sourceTree = "<group>"; };
 		54FB68BE6677762490EB286C /* SampleDataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleDataService.swift; sourceTree = "<group>"; };
 		5F531191FF59B6BAAE67EF9A /* HealthKitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitService.swift; sourceTree = "<group>"; };
+		AC0000000000000000000012 /* HealthImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthImport.swift; sourceTree = "<group>"; };
 		67B823B1C48F7B870A0F5B56 /* ImportExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportExportService.swift; sourceTree = "<group>"; };
 		6A7926559A500A4987A90596 /* VaultDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultDocument.swift; sourceTree = "<group>"; };
 		6AC11B2E6FF6A01D5E25D09E /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
@@ -215,6 +221,7 @@
 				8EDEC4896BAC6346CE028705 /* AIService.swift */,
 				AB0000000000000000000002 /* DataLifecycleService.swift */,
 				5F531191FF59B6BAAE67EF9A /* HealthKitService.swift */,
+				AC0000000000000000000012 /* HealthImport.swift */,
 				67B823B1C48F7B870A0F5B56 /* ImportExportService.swift */,
 				D18D375715646717260546E4 /* KeychainService.swift */,
 				0A650BD8D64579EE17E69A6F /* LocalLabParser.swift */,
@@ -342,6 +349,8 @@
 				AE0000000000000000000004 /* AIProviderTests.swift */,
 				AA0000000000000000000002 /* BackupServiceTests.swift */,
 				AC0000000000000000000004 /* StorageTests.swift */,
+				AC0000000000000000000014 /* HealthImportTests.swift */,
+				AC0000000000000000000016 /* LabResultTests.swift */,
 				AC0000000000000000000006 /* BiomarkerStatusTests.swift */,
 				68D93379579D0ECBDD057625 /* VitalsSummaryTests.swift */,
 			);
@@ -462,6 +471,8 @@
 				AE0000000000000000000003 /* AIProviderTests.swift in Sources */,
 				AA0000000000000000000001 /* BackupServiceTests.swift in Sources */,
 				AC0000000000000000000003 /* StorageTests.swift in Sources */,
+				AC0000000000000000000013 /* HealthImportTests.swift in Sources */,
+				AC0000000000000000000015 /* LabResultTests.swift in Sources */,
 				AC0000000000000000000005 /* BiomarkerStatusTests.swift in Sources */,
 				77F8A297DC077F83E8A01FD5 /* VitalsSummaryTests.swift in Sources */,
 			);
@@ -497,6 +508,7 @@
 				685FC5BFCA995DC740B58483 /* HabitLog.swift in Sources */,
 				85A65C7D313D632C4C6C8B40 /* HabitsView.swift in Sources */,
 				542E8DECFD3D283183F94F3E /* HealthKitService.swift in Sources */,
+				AC0000000000000000000011 /* HealthImport.swift in Sources */,
 				1EA06499727D2438227067CE /* HealthMemory.swift in Sources */,
 				40CC6981C623B88548F0D67D /* ImportExportService.swift in Sources */,
 				F340F6D32D8AE036097FB452 /* KeychainService.swift in Sources */,

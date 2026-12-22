@@ -1127,10 +1127,8 @@ final class AIService {
         let refMax = input["refMax"] as? Double
         let lab = input["lab"] as? String ?? ""
 
-        // Use known reference ranges if not provided
-        let info = BiomarkerReference.info(for: marker)
-        let finalRefMin = refMin ?? info?.refMin
-        let finalRefMax = refMax ?? info?.refMax
+        // Use the known reference range if not provided and the unit matches
+        let range = BiomarkerReference.range(for: marker, unit: unit, labMin: refMin, labMax: refMax)
 
         // Check for duplicate on same day
         let cal = Calendar.current
@@ -1149,13 +1147,13 @@ final class AIService {
             marker: marker,
             value: value,
             unit: unit,
-            refMin: finalRefMin,
-            refMax: finalRefMax,
+            refMin: range.min,
+            refMax: range.max,
             lab: lab
         ))
         guard saveChanges(in: context) else { return "Error: Aura could not save this change." }
 
-        let status = Biomarker(testDate: testDate, marker: marker, value: value, unit: unit, refMin: finalRefMin, refMax: finalRefMax).statusLabel
+        let status = Biomarker(testDate: testDate, marker: marker, value: value, unit: unit, refMin: range.min, refMax: range.max).statusLabel
         return "Added: \(marker) = \(String(format: "%.1f", value)) \(unit) (\(status)) on \(formatDate(testDate))"
     }
 
@@ -1310,14 +1308,16 @@ final class AIService {
                     continue
                 }
 
-                let info = BiomarkerReference.info(for: marker.marker)
+                let range = BiomarkerReference.range(
+                    for: marker.marker, unit: marker.unit, labMin: marker.refMin, labMax: marker.refMax
+                )
                 context.insert(Biomarker(
                     testDate: testDate,
                     marker: marker.marker,
                     value: marker.value,
                     unit: marker.unit,
-                    refMin: marker.refMin ?? info?.refMin,
-                    refMax: marker.refMax ?? info?.refMax,
+                    refMin: range.min,
+                    refMax: range.max,
                     lab: marker.lab
                 ))
                 added += 1
@@ -1475,34 +1475,52 @@ final class AIService {
             return "Error: could not fetch biomarkers."
         }
 
-        let matches = biomarkers.filter {
-            $0.marker.localizedCaseInsensitiveContains(markerName) &&
-            cal.isDate($0.testDate, inSameDayAs: targetDate)
+        let sameDay = biomarkers.filter { cal.isDate($0.testDate, inSameDayAs: targetDate) }
+
+        // The exact name first, then the name Aura stores for it ("LDL" is "LDL Cholesterol")
+        func isSameName(_ first: String, _ second: String) -> Bool {
+            first.trimmingCharacters(in: .whitespaces)
+                .caseInsensitiveCompare(second.trimmingCharacters(in: .whitespaces)) == .orderedSame
+        }
+        let canonical = BiomarkerReference.canonicalName(for: markerName)
+        var matches = sameDay.filter { isSameName($0.marker, markerName) }
+        if matches.isEmpty {
+            matches = sameDay.filter { isSameName($0.marker, canonical) }
         }
 
+        func list(_ items: [Biomarker]) -> String {
+            items.map { "\($0.marker): \($0.value) \($0.unit)\($0.lab.isEmpty ? "" : " (\($0.lab))")" }.joined(separator: ", ")
+        }
+
+        // A partial name or an alias can be a different test (HDL and Non-HDL, Free T4 and T4), so it never deletes
         if matches.isEmpty {
-            return "No biomarker matching '\(markerName)' found on \(formatDate(targetDate))."
+            let similar = sameDay.filter {
+                $0.marker.localizedCaseInsensitiveContains(markerName)
+                    || isSameName(BiomarkerReference.canonicalName(for: $0.marker), canonical)
+            }
+            guard !similar.isEmpty else {
+                return "No biomarker matching '\(markerName)' found on \(formatDate(targetDate))."
+            }
+            return "No biomarker is named exactly '\(markerName)' on \(formatDate(targetDate)). Similar: \(list(similar)). Nothing was deleted. Ask which one, then use its exact name."
         }
 
         // If a value was provided, narrow down
-        let valueFilter = input["value"] as? Double
-        let toDelete: [Biomarker]
-        if let valueFilter {
-            toDelete = matches.filter { abs($0.value - valueFilter) < 0.01 }
-            if toDelete.isEmpty {
-                let existing = matches.map { "\($0.marker): \($0.value) \($0.unit)" }.joined(separator: ", ")
-                return "No match with value \(valueFilter). Found: \(existing)"
+        if let valueFilter = input["value"] as? Double {
+            let sameValue = matches.filter { abs($0.value - valueFilter) < 0.01 }
+            if sameValue.isEmpty {
+                return "No match with value \(valueFilter). Found: \(list(matches))"
             }
-        } else {
-            toDelete = matches
+            matches = sameValue
         }
 
-        for b in toDelete {
-            context.delete(b)
+        guard matches.count == 1, let match = matches.first else {
+            return "Multiple results on \(formatDate(targetDate)): \(list(matches)). Nothing was deleted. Specify the exact name and value to delete the right one."
         }
+
+        let deleted = "\(match.marker): \(match.value) \(match.unit)"
+        context.delete(match)
         guard saveChanges(in: context) else { return "Error: Aura could not save this change." }
 
-        let deleted = toDelete.map { "\($0.marker): \($0.value) \($0.unit)" }.joined(separator: ", ")
         return "Deleted: \(deleted) from \(formatDate(targetDate))."
     }
 

@@ -41,6 +41,7 @@ enum ImportExportService {
         _ data: Data,
         into context: ModelContext,
         mode: ImportMode = .merge,
+        defaults: UserDefaults = .standard,
         commit: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> ImportResult {
         let decoder = JSONDecoder()
@@ -61,12 +62,20 @@ enum ImportExportService {
         let wasAutosaving = context.autosaveEnabled
         context.autosaveEnabled = false
         defer { context.autosaveEnabled = wasAutosaving }
+        let restoredBefore = RestoredReadings.ids(in: defaults)
         do {
+            let existing = mode == .replace ? [] : try ids(in: context, for: AuraHealth.Measurement.self)
             if mode == .replace { try DataLifecycleService.stageDeletion(in: context) }
             let result = try insert(imported, into: context, replacing: mode == .replace)
+            // Noted before the commit, so a later Apple Health sync never rewrites a restored reading.
+            let restored = imported.measurements
+                .filter { $0.source == MeasurementSource.appleHealth.rawValue && !existing.contains($0.id) }
+                .map(\.id)
+            RestoredReadings.save((mode == .replace ? [] : restoredBefore).union(restored), in: defaults)
             try commit(context)
             return result
         } catch {
+            RestoredReadings.save(restoredBefore, in: defaults)
             context.rollback()
             throw error
         }

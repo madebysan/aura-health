@@ -43,6 +43,7 @@
 - Sample vitals disappear when the first real Apple Health readings arrive.
 - A lab result in a different unit from Aura's range shows "No range" instead of a wrong status.
 - Asking the assistant to delete one lab result no longer deletes others with a similar name.
+- Text lab files are read more carefully: numbers in a test's name or unit are no longer taken for its result, "1,250" and "5,4" are read correctly, and a result Aura can't read with confidence is left out.
 
 - Narrowed Aura to an iPhone-only iOS 17+ release.
 - Replaced CloudKit-backed storage with a non-destructive local SwiftData container.

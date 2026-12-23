@@ -19,13 +19,15 @@ enum RecordTag: String {
 /// IDs of Apple Health readings that came from a backup. A sync leaves these as restored.
 enum RestoredReadings {
     static let key = "restored-apple-health-ids"
+    /// Sleep rows a sync removed because their hours count toward the next day.
+    static let movedSleepKey = "moved-sleep-ids"
 
-    static func ids(in defaults: UserDefaults) -> Set<UUID> {
+    static func ids(in defaults: UserDefaults, key: String = key) -> Set<UUID> {
         guard let data = defaults.data(forKey: key) else { return [] }
         return (try? PropertyListDecoder().decode(Set<UUID>.self, from: data)) ?? []
     }
 
-    static func save(_ ids: Set<UUID>, in defaults: UserDefaults) {
+    static func save(_ ids: Set<UUID>, in defaults: UserDefaults, key: String = key) {
         defaults.set(ids.isEmpty ? nil : try? PropertyListEncoder().encode(ids), forKey: key)
     }
 }
@@ -204,18 +206,31 @@ struct HealthImport {
         }
     }
 
+    /// True when untagged rows still share a day without being at its midnight. An earlier
+    /// version filed them in another time zone, the only place they can be recognised.
+    func hasDuplicatesFromAnotherZone(for metric: MetricType, before end: Date) throws -> Bool {
+        try rowsByDay(for: metric, before: end).contains { day, rows in
+            let untagged = rows.filter { isUntouched($0) && !RecordTag.healthImport.marks($0.id) && $0.value2 == nil }
+            return untagged.count > 1 && untagged.contains { $0.timestamp != day }
+        }
+    }
+
     /// Removes sleep rows whose hours now count toward the next wake-up day.
     /// A row with more hours than were moved holds something else, so it stays.
-    func removeMovedSleep(_ moved: [Date: Double], since start: Date) throws {
+    /// - Returns: the IDs of the rows it removed.
+    func removeMovedSleep(_ moved: [Date: Double], since start: Date) throws -> [UUID] {
         let rows = try rowsByDay(for: .sleepDuration, since: start)
+        var removed: [UUID] = []
         for (day, hours) in moved {
             // The hours must really be stored under the next day before this row goes
             guard let nextDay = HealthDays.day(byAdding: 1, to: day, calendar: calendar),
                   (rows[nextDay] ?? []).contains(where: { isImported($0) }) else { continue }
             for row in rows[day] ?? [] where isImported(row) && row.value <= hours + 0.01 {
+                removed.append(row.id)
                 context.delete(row)
             }
         }
+        return removed
     }
 
     // MARK: Rows
@@ -235,13 +250,18 @@ struct HealthImport {
     /// True only for rows an Apple Health sync wrote. Earlier versions left no
     /// tag, but always stored midnight, or the reading's own time for blood pressure.
     private func isImported(_ row: Measurement, bloodPressureTimes: Set<Double> = []) -> Bool {
-        guard row.source == .appleHealth, row.notes.isEmpty,
-              !restoredIDs.contains(row.id), !RecordTag.sample.marks(row.id) else { return false }
+        guard isUntouched(row) else { return false }
         if RecordTag.healthImport.marks(row.id) { return true }
         if row.metricType == .bloodPressure {
             return bloodPressureTimes.contains(wholeSecond(row.timestamp))
         }
         return row.value2 == nil && row.timestamp == calendar.startOfDay(for: row.timestamp)
+    }
+
+    /// Labelled Apple Health, with no note, and neither restored nor a sample.
+    private func isUntouched(_ row: Measurement) -> Bool {
+        row.source == .appleHealth && row.notes.isEmpty
+            && !restoredIDs.contains(row.id) && !RecordTag.sample.marks(row.id)
     }
 
     private func replace(_ rows: [Measurement], with reading: DailyReading) {

@@ -46,7 +46,7 @@ enum ImportExportService {
     ) throws -> ImportResult {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let imported = try decoder.decode(ExportData.self, from: data)
+        var imported = try decoder.decode(ExportData.self, from: data)
 
         guard imported.version <= currentBackupVersion else {
             throw BackupError.unsupportedVersion(imported.version)
@@ -64,6 +64,9 @@ enum ImportExportService {
         defer { context.autosaveEnabled = wasAutosaving }
         let restoredBefore = RestoredReadings.ids(in: defaults)
         do {
+            if mode == .merge {
+                imported.measurements = try leavingOutCountedReadings(imported.measurements, in: context, defaults: defaults)
+            }
             let existing = mode == .replace ? [] : try ids(in: context, for: AuraHealth.Measurement.self)
             if mode == .replace { try DataLifecycleService.stageDeletion(in: context) }
             let result = try insert(imported, into: context, replacing: mode == .replace)
@@ -73,11 +76,56 @@ enum ImportExportService {
                 .map(\.id)
             RestoredReadings.save((mode == .replace ? [] : restoredBefore).union(restored), in: defaults)
             try commit(context)
+            // The restored rows bring back their own split nights
+            if mode == .replace { RestoredReadings.save([], in: defaults, key: RestoredReadings.movedSleepKey) }
             return result
         } catch {
             RestoredReadings.save(restoredBefore, in: defaults)
             context.rollback()
             throw error
+        }
+    }
+
+    /// What one Apple Health row stands for: a metric's day, or one blood pressure reading.
+    private struct Reading: Hashable {
+        let metric: String
+        let time: Date
+
+        init(metric: String, timestamp: Date) {
+            self.metric = metric
+            // Several blood pressures a day are all real. Backups keep whole seconds only.
+            time = metric == MetricType.bloodPressure.rawValue
+                ? Date(timeIntervalSinceReferenceDate: timestamp.timeIntervalSinceReferenceDate.rounded(.down))
+                : Calendar.current.startOfDay(for: timestamp)
+        }
+    }
+
+    /// Leaves out a backup's Apple Health readings that the store already has. A backup made before
+    /// a sync cleaned up still holds the duplicates and split nights that the sync removed.
+    @MainActor
+    private static func leavingOutCountedReadings(
+        _ items: [MeasurementExport], in context: ModelContext, defaults: UserDefaults
+    ) throws -> [MeasurementExport] {
+        let rows = try context.fetch(FetchDescriptor<AuraHealth.Measurement>())
+        let samples = Set(SampleDataService.untaggedSampleVitals(in: rows).map(\.id))
+        let stored = Dictionary(grouping: rows.filter {
+            $0.source == .appleHealth && !RecordTag.sample.marks($0.id) && !samples.contains($0.id)
+        }) { Reading(metric: $0.metricType.rawValue, timestamp: $0.timestamp) }
+        let isImported = { (item: MeasurementExport) in item.source == MeasurementSource.appleHealth.rawValue && item.notes.isEmpty }
+        let backedUp = Dictionary(grouping: items.filter(isImported)) { Reading(metric: $0.metricType, timestamp: $0.timestamp) }
+        let movedSleep = RestoredReadings.ids(in: defaults, key: RestoredReadings.movedSleepKey)
+
+        return items.filter { item in
+            guard isImported(item) else { return true }
+            let reading = Reading(metric: item.metricType, timestamp: item.timestamp)
+            if stored[reading] != nil { return false }
+            // The evening part of a night that the store counts whole on the next day
+            guard item.metricType == MetricType.sleepDuration.rawValue,
+                  let nextDay = HealthDays.day(byAdding: 1, to: reading.time),
+                  let whole = stored[Reading(metric: item.metricType, timestamp: nextDay)] else { return true }
+            if movedSleep.contains(item.id) { return false }
+            let rest = backedUp[Reading(metric: item.metricType, timestamp: nextDay)] ?? []
+            return !rest.contains { part in whole.contains { abs($0.value - part.value - item.value) < 0.01 } }
         }
     }
 

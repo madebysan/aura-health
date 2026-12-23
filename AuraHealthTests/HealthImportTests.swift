@@ -200,6 +200,79 @@ final class HealthImportTests: XCTestCase {
         }
     }
 
+    // MARK: - Duplicates from another time zone
+
+    func testDuplicatesWaitForTheirOwnTimeZone() async throws {
+        let home = NSTimeZone.default
+        defer { NSTimeZone.default = home }
+        try setTimeZone("America/New_York")
+        for value in [4_000.0, 5_500, 7_000] { insert(.steps, value, at: date(2026, 10, 20)) }
+        for day in 1...31 { health.add(.stepCount, 8_000, at: date(2026, 10, day, 15)) }
+        for day in 1...30 { health.add(.stepCount, 8_000, at: date(2026, 11, day, 15)) }
+
+        for zone in ["America/Los_Angeles", "Europe/London"] {
+            try setTimeZone(zone)
+            await sync(at: date(2026, 12, 1, 9))
+            XCTAssertEqual(try rows(.steps).filter { $0.value < 8_000 }.count, 3, "left alone in \(zone)")
+        }
+        try setTimeZone("America/New_York")
+        await sync(at: date(2026, 12, 2, 9))
+        XCTAssertEqual(try values(.steps, on: date(2026, 10, 20)), [8_000])
+        XCTAssertTrue(try XCTUnwrap(defaults.stringArray(forKey: HealthKitService.repairedMetricsKey)).contains(MetricType.steps.rawValue))
+    }
+
+    /// Duplicates from the last 30 days count too, or they would stay once they are older.
+    func testRecentDuplicatesWaitForTheirOwnTimeZone() async throws {
+        let home = NSTimeZone.default
+        defer { NSTimeZone.default = home }
+        try setTimeZone("America/New_York")
+        for value in [4_000.0, 5_500] { insert(.steps, value, at: date(2026, 11, 1)) }
+        for day in 1...30 { health.add(.stepCount, 8_000, at: date(2026, 11, day, 15)) }
+
+        try setTimeZone("Europe/London")
+        await sync(at: date(2026, 12, 1, 9))
+        try setTimeZone("America/New_York")
+        await sync(at: date(2026, 12, 5, 9))
+        XCTAssertEqual(try values(.steps, on: date(2026, 11, 1)), [8_000])
+    }
+
+    /// Someone who moved for good must not pay for the search at every sync.
+    func testDuplicatesAreSearchedOncePerTimeZone() async throws {
+        let home = NSTimeZone.default
+        defer { NSTimeZone.default = home }
+        try setTimeZone("America/New_York")
+        for value in [4_000.0, 5_500] { insert(.steps, value, at: date(2026, 10, 20)) }
+        try setTimeZone("America/Los_Angeles")
+        // Apple Health no longer has this day, so it stays and would be asked for again
+        for value in [4_100.0, 5_600] { insert(.steps, value, at: date(2026, 10, 10)) }
+        health.add(.stepCount, 8_000, at: date(2026, 11, 30, 15))
+
+        await sync(at: date(2026, 12, 1, 9))
+        XCTAssertEqual(health.reads.filter { $0 == date(2026, 10, 10) }.count, 1)
+        let noted = defaults.stringArray(forKey: HealthKitService.repairedMetricsKey)
+        for hour in [10.0, 11, 12] { await sync(at: date(2026, 12, 1, hour)) }
+        XCTAssertEqual(health.reads.filter { $0 == date(2026, 10, 10) }.count, 1)
+        XCTAssertEqual(defaults.stringArray(forKey: HealthKitService.repairedMetricsKey), noted, "the list doesn't grow")
+        XCTAssertEqual(try rows(.steps).filter { $0.value < 8_000 }.count, 4)
+    }
+
+    /// Restored rows, notes and typed rows never become duplicates to clean, so they don't hold it up.
+    func testRowsAuraNeverCleansDoNotHoldUpTheCleanUp() async throws {
+        let home = NSTimeZone.default
+        defer { NSTimeZone.default = home }
+        try setTimeZone("America/New_York")
+        let restored = [4_000.0, 5_500].map { insert(.steps, $0, at: date(2026, 10, 20)).id }
+        RestoredReadings.save(Set(restored), in: defaults)
+        for value in [4_000.0, 5_500] { insert(.steps, value, at: date(2026, 10, 21), notes: "Mine") }
+        for value in [4_000.0, 5_500] { insert(.steps, value, at: date(2026, 10, 22), source: .manual) }
+        insert(.steps, 4_000, at: date(2026, 10, 23))
+        try setTimeZone("America/Los_Angeles")
+        health.add(.stepCount, 8_000, at: date(2026, 11, 30, 15))
+        await sync(at: date(2026, 12, 1, 9))
+        XCTAssertTrue(try XCTUnwrap(defaults.stringArray(forKey: HealthKitService.repairedMetricsKey)).contains(MetricType.steps.rawValue))
+        XCTAssertEqual(try rows(.steps).filter { $0.value < 8_000 }.count, 7)
+    }
+
     // MARK: - Clocks that change at midnight
 
     /// In Chile, 6 September 2026 begins at 1 am.
@@ -527,6 +600,93 @@ final class HealthImportTests: XCTestCase {
         XCTAssertEqual(try values(.steps, daysAgo: 0), [8_000])
     }
 
+    func testMergingAnOlderBackupDoesNotUndoTheCleanUp() async throws {
+        for value in [4_000.0, 5_500] { insert(.steps, value, at: time(40, 0)) }
+        // Two sleep apps, added together, and split at midnight
+        insert(.sleepDuration, 2, at: time(5, 0))
+        insert(.sleepDuration, 14, at: time(4, 0))
+        let typed = insert(.sleepDuration, 0.5, at: time(5, 0), source: .manual)
+        let noted = insert(.steps, 3_000, at: time(40, 0), notes: "Left the phone at home")
+        let alone = insert(.hrv, 48, at: time(50, 0))
+        try context.save()
+        let ids = Set([typed.id, noted.id, alone.id])
+        let backup = try ImportExportService.exportAllData(from: context)
+
+        fillDays(0...45, steps: 8_000)
+        for source in ["Watch", "App"] { health.sleep(source, from: time(5, 23), to: time(4, 7)) }
+        await sync(at: time(0, 9))
+        let cleaned = try snapshot()
+        XCTAssertEqual(try values(.sleepDuration, daysAgo: 4), [8])
+
+        // Then the person deletes three rows and merges the backup to get them back
+        try context.fetch(FetchDescriptor<Reading>()).filter { ids.contains($0.id) }.forEach(context.delete)
+        let result = try ImportExportService.importData(backup, into: context, defaults: defaults)
+        XCTAssertEqual(result.measurements, 3)
+        XCTAssertEqual(try snapshot(), cleaned)
+        await sync(at: time(0, 10))
+        XCTAssertEqual(try snapshot(), cleaned)
+        XCTAssertEqual(try ImportExportService.importData(backup, into: context, defaults: defaults).total, 0)
+    }
+
+    /// A clean-up made before Aura noted which sleep rows it moved.
+    func testMergingSkipsSleepAlreadyCountedOnTheNextDay() throws {
+        insert(.sleepDuration, 1, at: time(5, 0))
+        insert(.sleepDuration, 7, at: time(4, 0))
+        insert(.sleepDuration, 6.5, at: time(9, 0))
+        insert(.sleepDuration, 7.5, at: time(8, 0))
+        try context.save()
+        let backup = try ImportExportService.exportAllData(from: context)
+
+        container = try AuraStorage.makeContainer(isStoredInMemoryOnly: true)
+        insert(.sleepDuration, 8, at: time(4, 0))
+        insert(.sleepDuration, 7.5, at: time(8, 0))
+        let result = try ImportExportService.importData(backup, into: context, defaults: defaults)
+        XCTAssertEqual(result.measurements, 1)
+        XCTAssertEqual(try values(.sleepDuration, daysAgo: 5), [])
+        XCTAssertEqual(try values(.sleepDuration, daysAgo: 4), [8])
+        XCTAssertEqual(try values(.sleepDuration, daysAgo: 9), [6.5], "a whole night of its own")
+        XCTAssertEqual(try values(.sleepDuration, daysAgo: 8), [7.5])
+    }
+
+    func testMergingKeepsEveryBloodPressureReadingOnce() throws {
+        insert(.bloodPressure, 118, 76, at: time(3, 8))
+        insert(.bloodPressure, 131, 84, at: time(3, 18))
+        try context.save()
+        let backup = try ImportExportService.exportAllData(from: context)
+
+        container = try AuraStorage.makeContainer(isStoredInMemoryOnly: true)
+        insert(.bloodPressure, 131, 84, at: time(3, 18).addingTimeInterval(0.4))
+        XCTAssertEqual(try ImportExportService.importData(backup, into: context, defaults: defaults).measurements, 1)
+        XCTAssertEqual(try values(.bloodPressure, daysAgo: 3), [118, 131])
+    }
+
+    func testSampleVitalsDoNotKeepABackupOut() async throws {
+        insert(.steps, 4_321, at: time(3, 0))
+        try context.save()
+        let backup = try ImportExportService.exportAllData(from: context)
+
+        container = try AuraStorage.makeContainer(isStoredInMemoryOnly: true)
+        SampleDataService.loadSampleData(into: context)
+        XCTAssertEqual(try ImportExportService.importData(backup, into: context, defaults: defaults).measurements, 1)
+        XCTAssertTrue(try values(.steps, daysAgo: 3).contains(4_321))
+    }
+
+    func testReplacingForgetsWhichSleepWasMoved() async throws {
+        insert(.sleepDuration, 1, at: time(5, 0))
+        insert(.sleepDuration, 7, at: time(4, 0))
+        try context.save()
+        let backup = try ImportExportService.exportAllData(from: context)
+        health.sleep("Watch", from: time(5, 23), to: time(4, 7))
+        await sync(at: time(0, 9))
+        try ImportExportService.importData(backup, into: context, mode: .replace, defaults: defaults)
+        XCTAssertEqual(try values(.sleepDuration, daysAgo: 5), [1])
+
+        // The next day holds 7 hours again, so the evening isn't counted there
+        try rows(.sleepDuration, daysAgo: 5).forEach(context.delete)
+        try ImportExportService.importData(backup, into: context, defaults: defaults)
+        XCTAssertEqual(try values(.sleepDuration, daysAgo: 5), [1])
+    }
+
     func testFailedRestoreForgetsItsIDs() throws {
         insert(.steps, 4_321, at: time(3, 0))
         let backup = try ImportExportService.exportAllData(from: context)
@@ -631,6 +791,8 @@ private final class FakeHealth: HealthReading {
     var failure: Error?
     /// Set when the person shares only part of their history.
     var sharedFrom: Date?
+    /// The start of every quantity read.
+    private(set) var reads: [Date] = []
 
     func earliestReadableDates(for types: Set<HKObjectType>) async throws -> [HKObjectType: Date] {
         guard let sharedFrom else { return [:] }
@@ -652,6 +814,7 @@ private final class FakeHealth: HealthReading {
 
     private func matching(_ type: HKQuantityTypeIdentifier, _ start: Date, _ end: Date) throws -> [Sample] {
         if let failure { throw failure }
+        reads.append(start)
         return (samples[type] ?? []).filter { $0.start >= max(start, sharedFrom ?? start) && $0.start < end }
     }
 

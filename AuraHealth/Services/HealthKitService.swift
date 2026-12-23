@@ -125,7 +125,8 @@ final class HealthKitService {
         var phase: String = ""
     }
 
-    /// Metrics whose duplicates from earlier versions have been cleaned up.
+    /// Metrics whose duplicates from earlier versions have been cleaned up, and "metric@time zone"
+    /// where some were left because they belong to another time zone.
     static let repairedMetricsKey = "healthkit-repaired-metrics"
 
     private let healthStore: HKHealthStore
@@ -254,7 +255,11 @@ final class HealthKitService {
             try await syncSleep(since: startDate, run: &run, limits: limits)
 
             try context.save()
-            defaults.set(run.repaired.map(\.rawValue).sorted() + repairedMetrics, forKey: Self.repairedMetricsKey)
+            defaults.set(run.repaired.sorted() + repairedMetrics, forKey: Self.repairedMetricsKey)
+            if !run.movedSleep.isEmpty {
+                let moved = RestoredReadings.ids(in: defaults, key: RestoredReadings.movedSleepKey).union(run.movedSleep)
+                RestoredReadings.save(moved, in: defaults, key: RestoredReadings.movedSleepKey)
+            }
             lastSyncDate = Date()
             defaults.set(lastSyncDate, forKey: "healthkit-last-sync")
             logger.notice("[HealthKit] Sync complete. Total imported: \(self.syncProgress?.imported ?? 0)")
@@ -273,7 +278,8 @@ final class HealthKitService {
         let context: ModelContext
         let now: Date
         var clearedSamples = false
-        var repaired: [MetricType] = []
+        var repaired: [String] = []
+        var movedSleep: [UUID] = []
     }
 
     /// When the shared history begins, for each type the person shared only in part.
@@ -356,7 +362,9 @@ final class HealthKitService {
         from source: DayReader
     ) async throws {
         let firstDay = source.firstDay ?? .distantPast
-        guard !repairedMetrics.contains(metric.rawValue), firstDay < start else { return }
+        // Searching again in the same time zone would find the same rows
+        let metricHere = "\(metric.rawValue)@\(Calendar.current.timeZone.identifier)"
+        guard !repairedMetrics.contains(metric.rawValue), !repairedMetrics.contains(metricHere), firstDay < start else { return }
         let days = try importer(for: run).duplicatedDays(for: metric, since: firstDay, before: start)
         var readings: [DailyReading] = []
         for day in days {
@@ -367,7 +375,11 @@ final class HealthKitService {
         // With no readings at all, access may be off, and with a limited history
         // older days may be shared later. Try again next time.
         let wholeHistoryShared = source.firstDay == nil
-        if wholeHistoryShared, days.isEmpty || foundReadings || !readings.isEmpty { run.repaired.append(metric) }
+        if wholeHistoryShared, days.isEmpty || foundReadings || !readings.isEmpty {
+            // Up to now: duplicates from the last 30 days would stay once they are older
+            let isUnfinished = try importer(for: run).hasDuplicatesFromAnotherZone(for: metric, before: run.now)
+            run.repaired.append(isUnfinished ? metricHere : metric.rawValue)
+        }
     }
 
     private func syncBloodPressure(since start: Date, run: inout ImportRun) async throws {
@@ -392,7 +404,7 @@ final class HealthKitService {
         let sleep = HealthDays.sleep(try await reader.asleepIntervals(from: dayBefore(start), to: run.now))
         try clearSamples(ifAny: sleep.nights, run: &run)
         syncProgress?.imported += try importer(for: run).apply(sleep.nights, for: .sleepDuration, since: start)
-        try importer(for: run).removeMovedSleep(sleep.moved, since: start)
+        run.movedSleep = try importer(for: run).removeMovedSleep(sleep.moved, since: start)
 
         let nights = DayReader(firstDay: firstDay) { [reader] day, nextDay in
             // Read past midnight so an evening that belongs to the next night isn't counted here
